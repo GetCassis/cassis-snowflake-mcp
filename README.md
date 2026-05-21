@@ -1,0 +1,162 @@
+# Cassis + Snowflake MCP integration
+
+A skill plus workflow for asking plain-language data questions in your MCP-capable client and getting answers grounded in your Cassis project's ontology, executed against your Snowflake warehouse.
+
+## What this is
+
+The skill is a thin behavior guide. The heavy lifting splits between three pieces:
+
+- **Cassis MCP**: grounds your question against the project's ontology and responds with SQL, a plan with assumptions to approve, or an ontology gap to clarify.
+- **Snowflake MCP**: executes the SQL. Read-only by default.
+- **`cassis-snowflake-mcp` skill**: wires the two together. Enforces approvals, handles auto-LIMIT, manages SQL-error recovery, and keeps Snowflake result values from leaking back into Cassis on follow-ups.
+
+Cassis returns fully qualified table names (`"DB"."SCHEMA"."TABLE"`), so the Snowflake side only needs the warehouse and credentials locked in.
+
+## Where it runs
+
+This is an MCP workflow, so it runs in any client that supports the Model Context Protocol.
+
+## When to use it
+
+Reach for this workflow when your Cassis project is configured to **generate SQL only**, without a direct warehouse connection on Cassis's side.
+
+In that setup, Cassis grounds the question against your ontology and returns one of three things: SQL ready to execute, a plan with assumptions for you to approve, or an ontology gap that needs a definition before it can answer. It doesn't run the SQL itself. This skill plugs in the Snowflake MCP as the executor, so you get end-to-end plain-language access to your data without giving Cassis warehouse credentials.
+
+If your Cassis project is connected directly to the warehouse (Cassis handles both generation and execution), you don't need this skill. Use Cassis on its own.
+
+## How a question flows
+
+1. First-run check: the skill verifies both MCPs respond and a `project_id` is set. If multiple Cassis projects are accessible, it prompts you to pick one.
+2. Calls `ask_question` with `project_id` and the question.
+3. Branches on the response status:
+   - **`answered` with SQL**: runs the SQL on Snowflake. Shows result, SQL, true row count.
+   - **`answered` with gap text**: surfaces Cassis's clarification verbatim, waits for you to define the missing concept, then resends on the same `chat_id`.
+   - **`needs_execution` with plan**: renders intent, strategy, objects used, and assumptions. Assumptions get emphasized, because they're where misreads usually hide. Asks for approval before resending with `execute_pending_plan: true`.
+   - **`error`**: surfaces and stops. No silent retries.
+4. Auto-LIMIT: for row-returning SELECTs without `LIMIT`, `GROUP BY`, or aggregates, the skill wraps the query with `LIMIT 10` for preview and runs a separate `COUNT(*)` for the true total. CSV save offered for the full result.
+5. On Snowflake errors, the skill proposes a minimal patched SQL **only** when the fix derives from a concrete signal: the error text suggests a name, `describe_object` shows an obvious match, or a clear casing or quoting issue is visible. Otherwise it stops. It never guesses from general knowledge.
+
+## Setup
+
+### 1. Connect the Cassis MCP
+
+Cassis MCP is a remote MCP hosted by Cassis at `https://app.getcassis.com/mcp/`. Auth is OAuth 2.1, the browser handles login, no manual token. One connection covers every project you have access to.
+
+Full reference: [docs.getcassis.com/mcp](https://docs.getcassis.com/mcp.html). MCP access is currently limited to Cassis design partners.
+
+### 2. Connect the Snowflake MCP
+
+The Snowflake MCP is [snowflake-labs-mcp](https://github.com/Snowflake-Labs/mcp), self-hosted via `uvx`. Four sub-steps.
+
+**a. Snowflake auth (JWT key-pair).** The connector supports every Snowflake auth method (username/password, externalbrowser SSO, OAuth, MFA, key-pair). We recommend JWT key-pair: no browser prompts on every MCP call, and it works on accounts without a SAML IdP.
+
+```bash
+mkdir -p ~/.snowflake
+openssl genrsa 2048 | openssl pkcs8 -topk8 -inform PEM -out ~/.snowflake/rsa_key.p8 -nocrypt
+openssl rsa -in ~/.snowflake/rsa_key.p8 -pubout
+```
+
+Copy the public key (the base64 block, joined on one line) and run in Snowsight:
+
+```sql
+ALTER USER <your-user> SET RSA_PUBLIC_KEY='<paste-the-key>';
+```
+
+**b. Connection profile.** Add to `~/.snowflake/connections.toml` (create the file if missing, then `chmod 0600`):
+
+```toml
+[your-connection-name]
+account = "<your-account-id>"
+user = "<your-user>"
+authenticator = "SNOWFLAKE_JWT"
+private_key_file = "~/.snowflake/rsa_key.p8"
+warehouse = "<your-warehouse>"
+database = "<your-database>"
+schema = "<your-schema>"
+role = "<your-role>"
+```
+
+Test the connection before going further:
+
+```bash
+uvx --from snowflake-cli snow connection test --connection <your-connection-name>
+```
+
+**c. Service config.** A small YAML telling the MCP which statement types to allow. Save as `snowflake-mcp-config.yaml` anywhere convenient:
+
+```yaml
+agent_services: []
+search_services: []
+analyst_services: []
+other_services:
+  object_manager: true
+  query_manager: true
+  semantic_manager: false
+sql_statement_permissions:
+  - Select: true
+  - Describe: true
+  - Show: true
+  - Use: true
+  - Explain: true
+  - Insert: false
+  - Update: false
+  - Delete: false
+  - Merge: false
+  - Truncate: false
+  - Drop: false
+  - Alter: false
+  - Create: false
+  - Grant: false
+  - Revoke: false
+```
+
+Keep writes off unless a separate workflow explicitly needs them.
+
+**d. MCP client entry.** Add an entry pointing at `uvx snowflake-labs-mcp` with your service config path and connection name. JSON form (most clients use this; translate the same fields if your client's config is TOML or another format):
+
+```json
+{
+  "mcpServers": {
+    "snowflake-<name>": {
+      "command": "uvx",
+      "args": [
+        "snowflake-labs-mcp",
+        "--service-config-file",
+        "/absolute/path/to/snowflake-mcp-config.yaml",
+        "--connection-name",
+        "<your-connection-name>"
+      ]
+    }
+  }
+}
+```
+
+Restart the client and approve the new MCP when prompted. Smoke test with a `SELECT CURRENT_DATABASE()` call through the Snowflake MCP.
+
+Full Snowflake MCP reference: [github.com/Snowflake-Labs/mcp](https://github.com/Snowflake-Labs/mcp).
+
+### 3. Install the skill
+
+For Claude Code, clone this repo directly into your skills directory:
+
+```bash
+git clone https://github.com/GetCassis/cassis-snowflake-mcp.git ~/.claude/skills/cassis-snowflake-mcp
+```
+
+For clients without native skill loading, paste the contents of [`SKILL.md`](SKILL.md) into your custom instructions, system prompt, or agent instructions field, prefixed with:
+
+> Follow the rules in the guide below for any Cassis question in this session.
+
+The skill triggers on phrases like "ask cassis", "query with cassis", or "cassis question".
+
+## Data protection
+
+The skill is designed so Snowflake result values don't flow back into Cassis on follow-ups. Refinement requests ("now by month", "filter to last week") send only your text plus the `chat_id` to Cassis. The skill won't paraphrase Snowflake output or inject result values into the next prompt.
+
+The skill is also designed to surface a verbatim warning before running any patched SQL, since patches bypass the ontology and the durable fix is always an ontology update in the Cassis app.
+
+These are design intentions, not deterministic guardrails. The model running the skill can still drift. We recommend running Cassis tool calls in **manual accept mode** in your client, so you get a second checkpoint before any text leaves your machine.
+
+## Feedback
+
+Issues and improvements: [github.com/GetCassis/cassis-snowflake-mcp/issues](https://github.com/GetCassis/cassis-snowflake-mcp/issues).
