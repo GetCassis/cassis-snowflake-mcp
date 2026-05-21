@@ -53,8 +53,11 @@ The Snowflake MCP is [snowflake-labs-mcp](https://github.com/Snowflake-Labs/mcp)
 ```bash
 mkdir -p ~/.snowflake
 openssl genrsa 2048 | openssl pkcs8 -topk8 -inform PEM -out ~/.snowflake/rsa_key.p8 -nocrypt
+chmod 0600 ~/.snowflake/rsa_key.p8
 openssl rsa -in ~/.snowflake/rsa_key.p8 -pubout
 ```
+
+The private key stays on your machine and is what the MCP uses to sign auth tokens; anyone with read access to that file can authenticate as your Snowflake user. The `chmod 0600` locks it to you. The public key (the next command's output) is what gets registered in Snowflake.
 
 Copy the public key (the base64 block, joined on one line) and run in Snowsight:
 
@@ -75,6 +78,8 @@ database = "<your-database>"
 schema = "<your-schema>"
 role = "<your-role>"
 ```
+
+For `role`, use a dedicated read-only Snowflake role (e.g. `USAGE` on the warehouse + `SELECT` on the relevant schemas). The YAML config in step c blocks write statements at the MCP layer, but that's client-side enforcement; a read-only role at the Snowflake level is the durable safety net if anyone bypasses the MCP with the same key.
 
 Test the connection before going further:
 
