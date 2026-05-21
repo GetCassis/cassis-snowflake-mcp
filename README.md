@@ -1,6 +1,6 @@
 # Cassis + Snowflake MCP integration
 
-A skill plus workflow for asking plain-language data questions in your MCP-capable client and getting answers grounded in your Cassis project's ontology, executed against your Snowflake warehouse.
+MCP integration to use Cassis with Snowflake when Cassis isn't natively connected to your warehouse. Cassis grounds the question against your project's ontology and generates the SQL; Snowflake executes it.
 
 ## What this is
 
