@@ -8,7 +8,7 @@ The skill is a thin behavior guide. The heavy lifting splits between three piece
 
 - **Cassis MCP**: grounds your question against the project's ontology and responds with SQL, a plan with assumptions to approve, or an ontology gap to clarify.
 - **Snowflake MCP**: executes the SQL. Read-only by default.
-- **`cassis-snowflake-mcp` skill**: wires the two together. Enforces approvals, handles auto-LIMIT, manages SQL-error recovery, and keeps Snowflake result values from leaking back into Cassis on follow-ups.
+- **`cassis-snowflake-mcp` skill**: wires the two together. Enforces approvals, handles auto-LIMIT, routes execution errors back to Cassis for in-session correction, and keeps Snowflake result values from leaking back into Cassis on follow-ups.
 
 Cassis returns fully qualified table names (`"DB"."SCHEMA"."TABLE"`), so the Snowflake side only needs the warehouse and credentials locked in.
 
@@ -34,7 +34,7 @@ If your Cassis project is connected directly to the warehouse (Cassis handles bo
    - **`needs_execution` with plan**: renders intent, strategy, objects used, and assumptions. Assumptions get emphasized, because they're where misreads usually hide. Asks for approval before resending with `execute_pending_plan: true`.
    - **`error`**: surfaces and stops. No silent retries.
 4. Auto-LIMIT: for row-returning SELECTs without `LIMIT`, `GROUP BY`, or aggregates, the skill wraps the query with `LIMIT 10` for preview and runs a separate `COUNT(*)` for the true total. CSV save offered for the full result.
-5. On Snowflake errors, the skill proposes a minimal patched SQL **only** when the fix derives from a concrete signal: the error text suggests a name, `describe_object` shows an obvious match, or a clear casing or quoting issue is visible. Otherwise it stops. It never guesses from general knowledge.
+5. Error recovery: if Snowflake rejects the SQL, the skill sends the error back to Cassis on the same `chat_id` and runs the corrected query, rather than hand-patching. Only the error text and the SQL go back, never result rows, so Cassis can fix the SQL in-session and flag an ontology gap to enrich. A minimal local patch is a last resort, only on a concrete signal and with explicit approval.
 
 ## Setup
 
@@ -158,7 +158,7 @@ The skill triggers on phrases like "ask cassis", "query with cassis", or "cassis
 
 The skill is designed so Snowflake result values don't flow back into Cassis on follow-ups. Refinement requests ("now by month", "filter to last week") send only your text plus the `chat_id` to Cassis. The skill won't paraphrase Snowflake output or inject result values into the next prompt.
 
-The skill is also designed to surface a verbatim warning before running any patched SQL, since patches bypass the ontology and the durable fix is always an ontology update in the Cassis app.
+Execution errors are the exception, by design: when a query fails, the error text and the failing SQL are sent back to Cassis so it can correct the SQL in-session and surface ontology gaps. Errors are metadata (names, types, syntax), never result values. A local patch stays a last resort, and the skill surfaces a verbatim warning before running one, since patches bypass the ontology and the durable fix is always an ontology update in the Cassis app.
 
 These are design intentions, not deterministic guardrails. The model running the skill can still drift. We recommend running Cassis tool calls in **manual accept mode** in your client, so you get a second checkpoint before any text leaves your machine.
 

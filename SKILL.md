@@ -72,16 +72,11 @@ Surface the error and stop. Do not retry silently.
   - Preview note above the result: "Preview of 10 rows (of total M). Ask for the full CSV or a higher row cap if needed."
 - If Snowflake errors:
   - Surface the error text to the user clearly.
-  - Propose a patched SQL **only when the fix derives from a concrete signal**, not from the agent's general knowledge:
-    - Snowflake's error text explicitly suggests a name ("did you mean X?"), or
-    - A `describe_object` lookup on the referenced table shows an obvious match (typo'd casing, very close column name), or
-    - A clear casing or quoting issue is visible in the error text.
-  - If none of those signals is available, surface the error and stop. Do not guess. Do not rewrite the SQL.
-  - Patches must be minimal: one column or one quote, not a query restructure.
-  - When proposing a patched SQL, show it alongside the original and prepend this warning verbatim:
+  - Send the error back to Cassis to fix, in the same chat. Call `ask_question` again with the same `chat_id` and the error, for example: "The SQL you generated failed on Snowflake with this error: <error text>. Please correct it." Cassis re-grounds against the ontology and returns corrected SQL, a plan, or an ontology-gap clarification. Handle the response with Paths A to D as usual, and run the corrected SQL under the same approval and Auto-LIMIT rules.
+  - This is the durable path: Cassis owns the fix in-session, so a recurring error becomes an ontology enrichment rather than a one-off local patch.
+  - Only the error text and the failing SQL go back to Cassis, never result rows or values (see Data protection). Errors are metadata: table and column names, types, syntax.
+  - A local patch is a last resort, only if Cassis cannot resolve the error and the fix derives from a concrete signal (Snowflake "did you mean X?", a `describe_object` match, or an obvious casing or quoting issue). Keep it minimal (one column or one quote, never a restructure), show it alongside the original, prepend this warning verbatim, and get explicit approval before running it:
     > Warning: this is a local workaround. The Cassis ontology is the durable fix for this kind of mismatch. Running this patched query bypasses the ontology, so the same error will hit the next person who asks a related question. Report the issue to your Cassis admins so they can update the ontology.
-  - Ask for explicit user approval before running the patched SQL.
-  - Do NOT automatically feed the error message or the patched SQL back to Cassis (see Data protection).
 
 ## Result display
 
@@ -104,11 +99,13 @@ When the user accepts the CSV save offer, write the file to disk and report the 
 
 When the user sends a refinement follow-up ("now by month", "filter to last week"), the next `ask_question` call carries only the user's text plus the `chat_id`. The skill does not paraphrase, summarize, paste, or otherwise inject any Snowflake result values into the prompt.
 
+Execution errors are the one thing the skill sends back on purpose. When a query fails, the error text and the failing SQL go to Cassis on the same `chat_id` so it can correct the SQL in-session and, where relevant, surface an ontology gap to enrich. Errors are metadata (table and column names, types, syntax), not data. Never include result rows or values in that message.
+
 If the user types a value into their own follow-up ("the result was $1.2M, our definition is..."), that's their call. Manual accept mode (recommended in setup docs) gives them a second chance to confirm before the call goes out.
 
 After the first answer in a session, show this once:
 
-> Refinement follow-ups send only your text to Cassis, never the result values from Snowflake.
+> Refinement follow-ups send only your text to Cassis, never the result values from Snowflake. Query errors are sent back so Cassis can fix the SQL in-session.
 
 ## Ontology gap notification
 
